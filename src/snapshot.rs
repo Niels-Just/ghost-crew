@@ -67,6 +67,20 @@ fn film_frame(only_farewell: bool) {
     let n = Cell::new(0);
     forget(every(1.0 / 15.0, 0.0, move || {
         with_bosun(|b, _| {
+            if let Some(win) = b.leaper() {
+                let (o, f) = (win.frame().origin, b.win.frame());
+                println!(
+                    "leap {:02}: {} {} | {} {} {} {}",
+                    n.get() + 1,
+                    o.x,
+                    o.y,
+                    f.origin.x,
+                    f.origin.y,
+                    f.size.width,
+                    f.size.height
+                );
+                draw(win, &format!("leap_{:02}", n.get() + 1))
+            }
             if b.leaving() || b.following() && !only_farewell {
                 n.set(n.get() + 1);
                 draw(&b.win, &format!("film_{:02}", n.get()))

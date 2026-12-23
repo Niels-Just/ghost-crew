@@ -8,12 +8,14 @@
 
 mod art;
 mod farewell;
+mod leap;
 mod swing;
 
 use crate::app::{every, stop, with_bosun};
 use crate::mac::{layers::*, rect, windows::*, Id};
 use crate::theme::*;
 use farewell::{Farewell, Kind};
+use leap::Leaper;
 use objc2::{rc::Retained, MainThreadMarker};
 use objc2_app_kit::*;
 use objc2_foundation::*;
@@ -34,8 +36,9 @@ const FADE_SPEED: f64 = 2200.0;
 /// Seconds to keep an eye on the window after iTerm2 has left the front. An app that quits hands the front to the
 /// next one before its windows close, and only what follows tells that apart from switching apps.
 const PARTING: f64 = 3.0;
-/// Every so many looks, check whether another window has come to the front.
-const FULL_LOOK: u32 = 20;
+/// Every so many looks, check whether another window has come to the front. A click is noticed at once; this is for
+/// the keyboard. Such a check takes 0.05 ms.
+const FULL_LOOK: u32 = 2;
 
 pub struct Bosun {
     pub win: Retained<NSWindow>,
@@ -75,6 +78,7 @@ pub struct Bosun {
     /// When iTerm2 left the front, while that may still turn out to be a goodbye.
     parting: Option<Instant>,
     farewell: Option<Farewell>,
+    leaper: Leaper,
     /// The window he dived after; when it comes back from the Dock, so does he.
     dived: Option<u32>,
 }
@@ -105,6 +109,7 @@ impl Bosun {
             ["hanger", "kick_0", "kick_1", "kick_2", "kick_3"].iter().map(|n| image(assets, n)).collect();
         let man = add_picture(&clip, &pictures[0], rect(0.0, 0.0, art::SIZE.0, art::SIZE.1));
         man.setAnchorPoint(NSPoint::new(art::GRIP.0, art::GRIP.1)); // he turns about his gripping hand
+        let leaper = Leaper::new(mtm, &pictures[1]);
         let sea = add_line(&root, LIGHT, 1.0, 2.0);
         sea.setOpacity(0.0);
 
@@ -137,6 +142,7 @@ impl Bosun {
             watch: None,
             parting: None,
             farewell: None,
+            leaper,
             dived: None,
         }
     }
@@ -160,11 +166,17 @@ impl Bosun {
             return self.hide(); // still on its way to or from the Dock; `glance` keeps asking
         }
         let another = id != self.id;
+        // he leaps only from a window he is seen hanging on, or on from the middle of a leap
+        let leap = another && self.win.isVisible();
+        let from = (self.leaper.at().unwrap_or(self.grip()), self.swing.angle);
         self.id = id;
         self.owner = pid;
         self.fit(bounds);
         if another {
             self.swing = Swing::new(self.grip())
+        }
+        if leap {
+            self.leap(from.0, from.1)
         }
     }
 
@@ -192,13 +204,18 @@ impl Bosun {
 
     /// Cheap check of the one window we already know; a full look only now and then, or when it is gone.
     fn glance(&mut self, pid: Option<i32>) {
+        self.looks += 1;
         if self.chase.is_some() {
-            return; // already watching far more closely
+            // the chase already watches this window far more closely, but only this one
+            let front = pid.filter(|_| self.looks.is_multiple_of(FULL_LOOK) && !mouse_held());
+            if front.and_then(front_window).is_some_and(|(id, _)| id != self.id) {
+                self.track(pid)
+            }
+            return;
         }
         if self.dive_if_minimised() {
             return;
         }
-        self.looks += 1;
         match window_bounds(self.id) {
             Some(b) if self.win.isVisible() && is_shrinking(b, self.seen[1].1) => self.hide(),
             Some(b) if self.win.isVisible() && !self.looks.is_multiple_of(FULL_LOOK) => self.fit(b),
@@ -207,6 +224,7 @@ impl Bosun {
     }
 
     fn hide(&mut self) {
+        self.end_leap();
         stop(&mut self.idle);
         stop(&mut self.chase);
         if self.win.isVisible() {
@@ -391,12 +409,51 @@ impl Bosun {
         self.man.setTransform(turned(self.swing.angle + sway));
     }
 
+    // ---- changing windows ----
+
+    /// The frame is already around the new window; he lets go of the old one at `from` and jumps after it.
+    fn leap(&mut self, from: (f64, f64), angle: f64) {
+        let timer = every(1.0 / 120.0, 0.0, || with_bosun(|b, _| b.leap_step()));
+        self.leaper.start(from, angle, timer);
+        (self.shown, self.drawn) = (0.0, 0.0); // `fade_lines` brings the lines up
+        still(|| {
+            self.man.setOpacity(0.0);
+            self.set_line_opacity(0.0)
+        });
+        self.leap_step();
+        self.follow()
+    }
+
+    fn leap_step(&mut self) {
+        let grip = self.grip();
+        let Some(before) = self.leaper.at() else { return };
+        if !self.leaper.step(grip, &self.pictures) {
+            self.swing = Swing::new(grip);
+            self.swing.push(5.0f64.copysign(grip.0 - before.0)); // his legs swing on the way he was going
+            still(|| self.place_man());
+            self.end_leap();
+            self.follow()
+        }
+    }
+
+    fn end_leap(&mut self) {
+        if self.leaper.at().is_some() {
+            still(|| self.man.setOpacity(1.0));
+            self.leaper.stop()
+        }
+    }
+
     // ---- saying goodbye ----
 
     /// True while the terminal is playing its last scene.
     #[cfg(feature = "snapshot")]
     pub fn leaving(&self) -> bool {
         self.farewell.is_some()
+    }
+
+    #[cfg(feature = "snapshot")]
+    pub fn leaper(&self) -> Option<&NSWindow> {
+        self.leaper.at().map(|_| self.leaper.window())
     }
 
     #[cfg(feature = "snapshot")]
@@ -431,6 +488,7 @@ impl Bosun {
     }
 
     fn begin_farewell(&mut self, kind: Kind, owner: i32) {
+        self.end_leap();
         for timer in [&mut self.idle, &mut self.watch, &mut self.chase] {
             stop(timer)
         }
