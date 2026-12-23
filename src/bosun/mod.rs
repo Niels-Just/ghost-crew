@@ -31,6 +31,9 @@ const GRIP_HEIGHT: f64 = 0.62;
 const LEAD: f64 = 0.018;
 /// Above this speed, in points per second, the lines thin out: no overlay can match it exactly.
 const FADE_SPEED: f64 = 2200.0;
+/// Seconds to keep an eye on the window after iTerm2 has left the front. An app that quits hands the front to the
+/// next one before its windows close, and only what follows tells that apart from switching apps.
+const PARTING: f64 = 3.0;
 /// Every so many looks, check whether another window has come to the front.
 const FULL_LOOK: u32 = 20;
 
@@ -69,6 +72,8 @@ pub struct Bosun {
     idle: Option<Retained<NSTimer>>,
     chase: Option<Retained<NSTimer>>,
     watch: Option<Retained<NSTimer>>,
+    /// When iTerm2 left the front, while that may still turn out to be a goodbye.
+    parting: Option<Instant>,
     farewell: Option<Farewell>,
 }
 
@@ -128,6 +133,7 @@ impl Bosun {
             idle: None,
             chase: None,
             watch: None,
+            parting: None,
             farewell: None,
         }
     }
@@ -139,10 +145,10 @@ impl Bosun {
         if self.farewell.is_some() || self.say_goodbye_if_closed(pid) {
             return;
         }
-        let Some(pid) = pid else {
-            stop(&mut self.watch);
-            return self.hide();
-        };
+        let Some(pid) = pid else { return self.part() };
+        if self.parting.take().is_some() {
+            stop(&mut self.watch) // back in front: watch at the usual pace again
+        }
         if self.watch.is_none() {
             self.watch = Some(every(0.1, 0.03, || with_bosun(|b, pid| b.glance(pid))))
         }
@@ -153,6 +159,28 @@ impl Bosun {
         self.fit(bounds);
         if another {
             self.swing = Swing::new(self.grip())
+        }
+    }
+
+    /// iTerm2 is no longer in front. Hide, but look on for a moment: perhaps it is quitting.
+    fn part(&mut self) {
+        if !self.win.isVisible() {
+            if self.parting.is_none() {
+                stop(&mut self.watch)
+            }
+            return self.hide();
+        }
+        self.hide();
+        self.parting = Some(Instant::now());
+        stop(&mut self.watch);
+        self.watch = Some(every(1.0 / 60.0, 0.0, || with_bosun(|b, _| b.look_back())));
+    }
+
+    fn look_back(&mut self) {
+        let over = self.parting.is_none_or(|since| since.elapsed().as_secs_f64() > PARTING);
+        if !self.say_goodbye_if_closed(None) && over {
+            self.parting = None;
+            stop(&mut self.watch)
         }
     }
 
@@ -365,9 +393,13 @@ impl Bosun {
         if self.farewell.is_some() {
             return true;
         }
-        if !self.win.isVisible() || window_bounds(self.id).is_some() || !was_closed(self.id) {
+        let watching = self.win.isVisible() || self.parting.is_some();
+        if !watching || window_bounds(self.id).is_some() || !was_closed(self.id) {
             return false;
         }
+        // it gave up the front and has no window left: the whole terminal is going down
+        let quitting = self.parting.take().is_some() && front_window(self.owner).is_none();
+        let kind = if quitting { Kind::Sink } else { Kind::Drift };
         for timer in [&mut self.idle, &mut self.watch, &mut self.chase] {
             stop(timer)
         }
@@ -378,8 +410,9 @@ impl Bosun {
                 }
             })
         });
-        self.farewell = Some(Farewell::new(pid.unwrap_or(self.owner), timer));
+        self.farewell = Some(Farewell::new(kind, pid.unwrap_or(self.owner), timer));
         self.farewell_step();
+        self.win.orderFrontRegardless();
         true
     }
 

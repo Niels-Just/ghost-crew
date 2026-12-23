@@ -43,8 +43,8 @@ pub struct Farewell {
 
 impl Farewell {
     /// `owner` is the process the window belonged to.
-    pub fn new(owner: i32, timer: Retained<NSTimer>) -> Farewell {
-        Farewell { kind: Kind::Drift, from: Instant::now(), owner, timer }
+    pub fn new(kind: Kind, owner: i32, timer: Retained<NSTimer>) -> Farewell {
+        Farewell { kind, from: Instant::now(), owner, timer }
     }
 
     pub fn time(&self) -> f64 {

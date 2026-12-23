@@ -86,6 +86,10 @@ fn read_system() {
 }
 
 fn iterm_pid(app: &NSRunningApplication) -> Option<i32> {
+    #[cfg(feature = "snapshot")]
+    if let Ok(stand_in) = std::env::var("BUNDLE") {
+        return (app.bundleIdentifier()?.to_string() == stand_in).then(|| app.processIdentifier());
+    }
     (app.bundleIdentifier()?.to_string() == ITERM).then(|| app.processIdentifier())
 }
 
