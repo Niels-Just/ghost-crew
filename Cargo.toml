@@ -1,0 +1,30 @@
+[package]
+name = "ghost-crew"
+version = "1.0.0"
+edition = "2021"
+description = "A ghost pirate hanging off your iTerm2 window, and a small activity monitor captained by another"
+publish = false
+
+[[bin]]
+name = "crew"
+path = "src/main.rs"
+
+[dependencies]
+block2 = "0.6.2"
+libc = "0.2"
+objc2 = "0.6.5"
+objc2-app-kit = "0.3.2"
+objc2-core-graphics = "0.3.2"
+objc2-foundation = "0.3.2"
+objc2-quartz-core = "0.3.2"
+
+[features]
+# Development only: draws the windows to PNG files and prints the readings (see src/snapshot.rs).
+snapshot = []
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
