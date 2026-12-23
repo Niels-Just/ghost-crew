@@ -75,6 +75,8 @@ pub struct Bosun {
     /// When iTerm2 left the front, while that may still turn out to be a goodbye.
     parting: Option<Instant>,
     farewell: Option<Farewell>,
+    /// The window he dived after; when it comes back from the Dock, so does he.
+    dived: Option<u32>,
 }
 
 impl Bosun {
@@ -135,6 +137,7 @@ impl Bosun {
             watch: None,
             parting: None,
             farewell: None,
+            dived: None,
         }
     }
 
@@ -153,6 +156,9 @@ impl Bosun {
             self.watch = Some(every(0.1, 0.03, || with_bosun(|b, pid| b.glance(pid))))
         }
         let Some((id, bounds)) = front_window(pid) else { return self.hide() };
+        if is_minimised(id) || self.dived == Some(id) && is_animated(id) {
+            return self.hide(); // still on its way to or from the Dock; `glance` keeps asking
+        }
         let another = id != self.id;
         self.id = id;
         self.owner = pid;
@@ -189,9 +195,12 @@ impl Bosun {
         if self.chase.is_some() {
             return; // already watching far more closely
         }
+        if self.dive_if_minimised() {
+            return;
+        }
         self.looks += 1;
         match window_bounds(self.id) {
-            Some(b) if self.win.isVisible() && is_minimising(b, self.seen[1].1) => self.hide(),
+            Some(b) if self.win.isVisible() && is_shrinking(b, self.seen[1].1) => self.hide(),
             Some(b) if self.win.isVisible() && !self.looks.is_multiple_of(FULL_LOOK) => self.fit(b),
             _ => self.track(pid),
         }
@@ -233,13 +242,16 @@ impl Bosun {
         if rested && !mouse_held() {
             return stop(&mut self.chase);
         }
+        if self.dive_if_minimised() {
+            return;
+        }
         let Some(bounds) = window_bounds(self.id) else {
             if !self.say_goodbye_if_closed(None) {
                 self.hide()
             }
             return;
         };
-        if is_minimising(bounds, self.seen[1].1) {
+        if is_shrinking(bounds, self.seen[1].1) {
             return self.hide();
         }
 
@@ -310,8 +322,12 @@ impl Bosun {
         }
         if !self.win.isVisible() {
             self.swing = Swing::new(self.grip());
+            if self.dived.take() == Some(self.id) {
+                self.swing.push(7.0); // he lands with a swing
+            }
             self.sway(0.0);
-            self.win.orderFrontRegardless()
+            self.win.orderFrontRegardless();
+            self.follow()
         }
         if self.idle.is_none() {
             self.idle = Some(every(1.0 / FPS, 0.03, || {
@@ -400,6 +416,21 @@ impl Bosun {
         // it gave up the front and has no window left: the whole terminal is going down
         let quitting = self.parting.take().is_some() && front_window(self.owner).is_none();
         let kind = if quitting { Kind::Sink } else { Kind::Drift };
+        self.begin_farewell(kind, pid.unwrap_or(self.owner));
+        true
+    }
+
+    /// If the window we follow is off to the Dock, dive after it.
+    fn dive_if_minimised(&mut self) -> bool {
+        if self.farewell.is_some() || !self.win.isVisible() || !is_minimised(self.id) {
+            return false;
+        }
+        self.dived = Some(self.id);
+        self.begin_farewell(Kind::Dive, self.owner);
+        true
+    }
+
+    fn begin_farewell(&mut self, kind: Kind, owner: i32) {
         for timer in [&mut self.idle, &mut self.watch, &mut self.chase] {
             stop(timer)
         }
@@ -410,10 +441,9 @@ impl Bosun {
                 }
             })
         });
-        self.farewell = Some(Farewell::new(kind, pid.unwrap_or(self.owner), timer));
+        self.farewell = Some(Farewell::new(kind, owner, timer));
         self.farewell_step();
-        self.win.orderFrontRegardless();
-        true
+        self.win.orderFrontRegardless()
     }
 
     /// One frame of the farewell; true when it has ended.

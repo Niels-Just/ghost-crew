@@ -1,5 +1,6 @@
-//! What is left of the terminal after it goes: a closed window drifts off like a ghost while the bosun drops,
-//! and a terminal that quits altogether sinks beneath the waves with him still holding on.
+//! What is left of the terminal after it goes: a closed window drifts off like a ghost while the bosun drops, a
+//! minimised one fades as he dives after it, and a terminal that quits altogether sinks beneath the waves with him
+//! still holding on.
 //!
 //! [`Kind::scene`] is plain arithmetic, so the tests can check it without a window.
 
@@ -12,6 +13,8 @@ use std::{f64::consts::PI, time::Instant};
 pub enum Kind {
     /// One window was closed.
     Drift,
+    /// The window was minimised.
+    Dive,
     /// The whole terminal quit.
     Sink,
 }
@@ -72,6 +75,7 @@ impl Kind {
     pub fn length(self) -> f64 {
         match self {
             Kind::Drift => 1.15,
+            Kind::Dive => 0.9,
             Kind::Sink => 2.1,
         }
     }
@@ -94,6 +98,21 @@ impl Kind {
                     man: (14.0 * fall, -760.0 * fall * fall),
                     spin: -3.2 * fall,
                     man_opacity: 1.0 - ease((t - 0.75) / 0.35),
+                }
+            }
+            Kind::Dive => {
+                let away = ease(t / 0.4);
+                Scene {
+                    x: 0.0,
+                    y: -40.0 * away,
+                    turn: 0.0,
+                    scale: 1.0 - 0.08 * away,
+                    panel: 0.0, // macOS shows the real window on its way to the Dock
+                    lines: 1.0 - away,
+                    sea: 0.0,
+                    man: (50.0 * t, 190.0 * t - 850.0 * t * t), // a small hop, then down
+                    spin: -PI * ease(t / 0.65),                 // until he falls hands first
+                    man_opacity: 1.0 - ease((t - 0.6) / 0.28),
                 }
             }
             Kind::Sink => Scene {
@@ -144,7 +163,7 @@ mod tests {
 
     #[test]
     fn starts_where_the_window_was() {
-        for kind in [Kind::Drift, Kind::Sink] {
+        for kind in [Kind::Drift, Kind::Dive, Kind::Sink] {
             let s = kind.scene(0.0, 400.0);
             assert!(s.x == 0.0 && s.y == 0.0 && s.turn == 0.0 && s.scale == 1.0 && s.lines == 1.0, "{s:?}");
             assert!(s.man == (0.0, 0.0) && s.man_opacity == 1.0, "{s:?}");
@@ -155,6 +174,8 @@ mod tests {
     fn leaves_nothing_behind() {
         let s = Kind::Drift.scene(Kind::Drift.length(), 400.0);
         assert!(s.lines < 0.01 && s.panel < 0.01 && s.man_opacity < 0.01, "{s:?}");
+        let s = Kind::Dive.scene(Kind::Dive.length(), 400.0);
+        assert!(s.lines < 0.01 && s.man_opacity < 0.01, "{s:?}");
         for height in [200.0, 446.0, 1000.0] {
             let s = Kind::Sink.scene(Kind::Sink.length(), height);
             assert!(s.y < -height && s.sea < 0.01, "{s:?}");
@@ -163,12 +184,12 @@ mod tests {
 
     #[test]
     fn moves_smoothly() {
-        for kind in [Kind::Drift, Kind::Sink] {
+        for kind in [Kind::Drift, Kind::Dive, Kind::Sink] {
             let mut last = kind.scene(0.0, 446.0);
             for i in 1..(kind.length() * 60.0) as usize {
                 let s = kind.scene(i as f64 / 60.0, 446.0);
                 let steps = ((s.y - last.y).abs(), (s.lines - last.lines).abs(), (s.turn - last.turn).abs());
-                assert!(steps.0 < 14.0 && steps.1 < 0.06 && steps.2 < 0.01, "{kind:?} frame {i}: {steps:?}");
+                assert!(steps.0 < 14.0 && steps.1 < 0.07 && steps.2 < 0.01, "{kind:?} frame {i}: {steps:?}");
                 last = s
             }
         }

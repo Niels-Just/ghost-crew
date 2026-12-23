@@ -233,7 +233,8 @@ mod tests {
         s.busiest(3);
         let t = Instant::now();
         let mut x = 0u64;
-        while t.elapsed().as_millis() < 500 {
+        while t.elapsed().as_millis() < 2100 {
+            // the kernel refreshes its counters only once a second
             x = std::hint::black_box(x + 1)
         }
         let c = s.cpu().unwrap();

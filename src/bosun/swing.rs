@@ -54,6 +54,11 @@ impl Swing {
         (self.slip + 0.035 * (self.slip * 25.0).sin()).clamp(0.0, 1.0)
     }
 
+    /// Give him a push; `spin` is in radians per second.
+    pub fn push(&mut self, spin: f64) {
+        self.spin += spin
+    }
+
     /// Scared enough to kick his legs.
     pub fn scared(&self) -> bool {
         self.angle.abs() > 0.4 || self.slip > 0.25

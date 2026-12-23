@@ -4,7 +4,12 @@ use super::{get, number, rect, Id};
 use objc2::{msg_send, rc::Retained, runtime::AnyObject};
 use objc2_app_kit::NSEvent;
 use objc2_foundation::{NSArray, NSNumber, NSRect};
-use std::{ffi::c_void, mem::transmute, ptr::null};
+use std::{
+    ffi::{c_void, CStr},
+    mem::transmute,
+    ptr::null,
+    sync::OnceLock,
+};
 
 #[link(name = "CoreGraphics", kind = "framework")]
 extern "C" {
@@ -76,63 +81,121 @@ pub fn window_bounds(id: u32) -> Option<NSRect> {
     }
 }
 
-/// On its way to the Dock a window shrinks by itself, faster than a person would resize it.
-pub fn is_minimising(now: NSRect, before: NSRect) -> bool {
+/// A window that shrinks by itself, faster than a person would resize it, is on its way to the Dock. The fallback for
+/// when [`is_minimised`] cannot tell.
+pub fn is_shrinking(now: NSRect, before: NSRect) -> bool {
     let (n, b) = (now.size, before.size);
     let shrank = b.width > 0.0 && n.width < b.width * 0.9 && n.height < b.height * 0.9;
     too_small(now) || shrank && !mouse_held()
 }
 
-/// True when a window that is off screen was really closed.
-///
-/// macOS keeps minimised, hidden and closed-but-undoable windows in the same list, and only private flags in
-/// SkyLight, the framework behind the window server, tell them apart. The flags were found by trying each case
-/// on macOS 27.3. If these calls ever disappear, the answer is always no and the farewell is simply not played.
+/// True when a window that is off screen was really closed, and not minimised, hidden or on another desktop.
 pub fn was_closed(id: u32) -> bool {
-    const MINIMISED: u64 = 1 << 48;
-    const HIDDEN: u64 = 1 << 39;
-    const SHOWN: u64 = 1 << 1;
-    type Connection = unsafe extern "C" fn() -> i32;
-    type Query = unsafe extern "C" fn(i32, *const AnyObject, i32) -> *mut AnyObject;
-    type Results = unsafe extern "C" fn(*mut AnyObject) -> *mut AnyObject;
-    type Advance = unsafe extern "C" fn(*mut AnyObject) -> bool;
-    type Flags = unsafe extern "C" fn(*mut AnyObject) -> u64;
+    match flags(id) {
+        Flags::Known { tags, attributes } => tags & (MINIMISED | HIDDEN) == 0 && attributes & SHOWN == 0,
+        Flags::NoWindow => true,
+        Flags::Unavailable => false,
+    }
+}
 
+/// True from the moment a window sets off for the Dock until it leaves it again.
+pub fn is_minimised(id: u32) -> bool {
+    matches!(flags(id), Flags::Known { tags, .. } if tags & MINIMISED != 0)
+}
+
+/// True while macOS plays its own animation with the window, to or from the Dock.
+pub fn is_animated(id: u32) -> bool {
+    matches!(flags(id), Flags::Known { tags, .. } if tags & ANIMATED != 0)
+}
+
+// Found by watching test windows on macOS 27.3; there is no documentation.
+const MINIMISED: u64 = 1 << 60;
+const HIDDEN: u64 = 1 << 39;
+const ANIMATED: u64 = 1 << 34;
+const SHOWN: u64 = 1 << 1;
+
+enum Flags {
+    Known { tags: u64, attributes: u64 },
+    NoWindow,
+    Unavailable,
+}
+
+/// What the window server knows about a window.
+///
+/// macOS keeps minimised, hidden and closed-but-undoable windows in the same public list, and only private flags
+/// in SkyLight, the framework behind the window server, tell them apart. If these calls ever disappear, the
+/// answer is `Unavailable` and the farewells are simply not played.
+fn flags(id: u32) -> Flags {
+    let Some(sky) = SkyLight::get() else { return Flags::Unavailable };
     unsafe {
-        let library = c"/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight";
-        let library = libc::dlopen(library.as_ptr(), libc::RTLD_LAZY);
-        if library.is_null() {
-            return false;
-        }
-        let calls = [
-            c"CGSMainConnectionID",
-            c"SLSWindowQueryWindows",
-            c"SLSWindowQueryResultCopyWindows",
-            c"SLSWindowIteratorAdvance",
-            c"SLSWindowIteratorGetTags",
-            c"SLSWindowIteratorGetAttributes",
-        ]
-        .map(|name| libc::dlsym(library, name.as_ptr()));
-        if calls.iter().any(|c| c.is_null()) {
-            return false;
-        }
-        let connection: Connection = transmute(calls[0]);
-        let query: Query = transmute(calls[1]);
-        let results: Results = transmute(calls[2]);
-        let advance: Advance = transmute(calls[3]);
-        let tags: Flags = transmute(calls[4]);
-        let attributes: Flags = transmute(calls[5]);
-
         let ids = NSArray::from_retained_slice(&[NSNumber::new_u32(id)]);
         let ids: *const AnyObject = (&*ids as *const NSArray<NSNumber>).cast();
-        let Some(found) = Retained::from_raw(query(connection(), ids, 1)) else { return true };
-        let Some(windows) = Retained::from_raw(results(Retained::as_ptr(&found) as *mut _)) else {
-            return true;
-        };
+        let found = Retained::from_raw((sky.query)((sky.connection)(), ids, 1));
+        let Some(found) = found else { return Flags::NoWindow };
+        let windows = Retained::from_raw((sky.results)(Retained::as_ptr(&found) as *mut _));
+        let Some(windows) = windows else { return Flags::NoWindow };
         let window = Retained::as_ptr(&windows) as *mut AnyObject;
-        if !advance(window) {
-            return true; // no such window any more
+        if !(sky.advance)(window) {
+            return Flags::NoWindow;
         }
-        tags(window) & (MINIMISED | HIDDEN) == 0 && attributes(window) & SHOWN == 0
+        Flags::Known { tags: (sky.tags)(window), attributes: (sky.attributes)(window) }
+    }
+}
+
+struct SkyLight {
+    connection: unsafe extern "C" fn() -> i32,
+    query: unsafe extern "C" fn(i32, *const AnyObject, i32) -> *mut AnyObject,
+    results: unsafe extern "C" fn(*mut AnyObject) -> *mut AnyObject,
+    advance: unsafe extern "C" fn(*mut AnyObject) -> bool,
+    tags: unsafe extern "C" fn(*mut AnyObject) -> u64,
+    attributes: unsafe extern "C" fn(*mut AnyObject) -> u64,
+}
+
+impl SkyLight {
+    /// Looked up once; None if any of the calls is missing.
+    fn get() -> Option<&'static SkyLight> {
+        static CALLS: OnceLock<Option<SkyLight>> = OnceLock::new();
+        CALLS.get_or_init(SkyLight::load).as_ref()
+    }
+
+    #[allow(clippy::missing_transmute_annotations)] // the types stand in the struct above
+    fn load() -> Option<SkyLight> {
+        unsafe {
+            let library = c"/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight";
+            let library = libc::dlopen(library.as_ptr(), libc::RTLD_LAZY);
+            if library.is_null() {
+                return None;
+            }
+            let find = |name: &CStr| {
+                let call = libc::dlsym(library, name.as_ptr());
+                (!call.is_null()).then_some(call)
+            };
+            Some(SkyLight {
+                connection: transmute::<*mut c_void, _>(find(c"CGSMainConnectionID")?),
+                query: transmute::<*mut c_void, _>(find(c"SLSWindowQueryWindows")?),
+                results: transmute::<*mut c_void, _>(find(c"SLSWindowQueryResultCopyWindows")?),
+                advance: transmute::<*mut c_void, _>(find(c"SLSWindowIteratorAdvance")?),
+                tags: transmute::<*mut c_void, _>(find(c"SLSWindowIteratorGetTags")?),
+                attributes: transmute::<*mut c_void, _>(find(c"SLSWindowIteratorGetAttributes")?),
+            })
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_unknown_window_counts_as_closed() {
+        assert!(was_closed(u32::MAX) && !is_minimised(u32::MAX) && !is_animated(u32::MAX));
+    }
+
+    /// As recorded from a real window on its way to the Dock, and one that is just being shown.
+    #[test]
+    fn recorded_flags_are_read_correctly() {
+        let (leaving, shown) = (0x1300000500482001u64, 0x300000100482001u64);
+        assert!(leaving & MINIMISED != 0 && leaving & ANIMATED != 0 && leaving & HIDDEN == 0);
+        assert!(shown & (MINIMISED | ANIMATED | HIDDEN) == 0 && 0x8100480001u64 & HIDDEN != 0);
     }
 }
