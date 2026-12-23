@@ -40,27 +40,25 @@ nothing anywhere.
 
 ## How the code is organised
 
-```
-src/
-  main.rs         starts everything and connects macOS events to it
-  app.rs          the program's state, and timers
-  theme.rs        colours and shared measurements
-  bosun/          the frame and the pirate on the terminal window
-    mod.rs          finding the window, following it, drawing
-    swing.rs        he is a pendulum: gravity, wind, a slipping grip
-    farewell.rs     what happens when the window closes or iTerm2 quits
-    art.rs          size of his pictures (generated)
-  log/            the Ship's Log
-    mod.rs          layout and drawing
-    captain.rs      what the captain does, and when
-    ship.rs         the ship's course and speed
-    controls.rs     text labels and bars that redraw only on change
-  system/         readings: processor, memory, network, programs, battery, disk
-  mac/            thin wrappers around macOS windows and layers
-  snapshot.rs     development only: draws the windows to PNG files
-art/              the models, built in Blender from Python
-assets/           the finished pictures
-```
+| Folder | |
+|---|---|
+| [`src/bosun`](src/bosun) | The frame and the pirate on the terminal window |
+| [`src/log`](src/log) | The Ship's Log: the widget, its captain and its ship |
+| [`src/system`](src/system) | Readings: processor, memory, network, battery, disk |
+| [`src/mac`](src/mac) | Thin wrappers around macOS windows and layers |
+| [`art`](art) | The models, built in Blender from Python |
+| [`assets`](assets) | The finished pictures |
+
+Good places to start reading:
+
+| File | |
+|---|---|
+| [`main.rs`](src/main.rs) | Starts everything and connects macOS events to it |
+| [`bosun/mod.rs`](src/bosun/mod.rs) | Finds the window and follows it |
+| [`bosun/swing.rs`](src/bosun/swing.rs) | The pendulum: gravity, wind, a slipping grip |
+| [`bosun/farewell.rs`](src/bosun/farewell.rs) | What happens when a window closes or iTerm2 quits |
+| [`log/mod.rs`](src/log/mod.rs) | Layout and drawing of the widget |
+| [`log/captain.rs`](src/log/captain.rs) | What the captain does, and when |
 
 Motion, acts and arithmetic are kept apart from the drawing, so `cargo test` checks them without opening a window.
 
