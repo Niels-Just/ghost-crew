@@ -57,7 +57,7 @@ Good places to start reading:
 | [`main.rs`](src/main.rs) | Starts everything and connects macOS events to it |
 | [`bosun/mod.rs`](src/bosun/mod.rs) | Finds the window and follows it |
 | [`bosun/swing.rs`](src/bosun/swing.rs) | The pendulum: gravity, wind, a slipping grip |
-| [`bosun/farewell.rs`](src/bosun/farewell.rs) | What happens when a window closes or iTerm2 quits |
+| [`bosun/farewell.rs`](src/bosun/farewell.rs) | What happens when a window is minimised or closed, or iTerm2 quits |
 | [`log/mod.rs`](src/log/mod.rs) | Layout and drawing of the widget |
 | [`log/captain.rs`](src/log/captain.rs) | What the captain does, and when |
 
