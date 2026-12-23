@@ -6,8 +6,8 @@ Written in Rust with Core Animation; it uses about two percent of one processor 
 <img src="docs/bosun.gif" width="760" alt="A skeleton pirate hanging from the edge of a terminal window and swinging as the window moves">
 
 **The bosun** holds on to the right edge of the front iTerm2 window. Move the window and he swings, kicks and nearly
-loses his grip. Minimise it and he dives after it; close it, and the window drifts off while
-he drops; quit iTerm2, and it sinks with him still holding on.
+loses his grip. Minimise it and he dives after it; switch to another terminal window and he leaps across.
+Close it, and the window drifts off while he drops; quit iTerm2, and it sinks with him still holding on.
 
 <img src="docs/farewell.gif" width="760" alt="Left: a closed window fades and the pirate falls. Right: the window sinks beneath the waves">
 
