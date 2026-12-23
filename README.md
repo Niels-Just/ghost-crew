@@ -1,5 +1,7 @@
 # Ghost Crew
 
+<picture><source media="(prefers-color-scheme: light)" srcset="docs/header-light.svg"><img src="docs/header-dark.svg" width="100%" alt="Ghost Crew: two dead pirates look after your Mac"></picture>
+
 A dead pirate hangs from your iTerm2 window, and another keeps an eye on your Mac.
 Written in Rust with Core Animation; it uses about two percent of one processor core while nothing moves.
 
@@ -14,14 +16,15 @@ Close it, and the window drifts off while he drops; quit iTerm2, and it sinks wi
 <img src="docs/captain.gif" width="212" align="right" alt="The activity monitor, with a pirate captain peeping over its top edge">
 
 **The Ship's Log** is a small activity monitor on the desktop: processor, memory, disk, network, battery and the
-busiest programs, counted the way Activity Monitor counts them. The processor's last few minutes are the sea, and a ship
-sails along it. The captain blinks, looks around, dozes off, drums his fingers, and hides when he feels like it.
+busiest programs. The processor's last few minutes are the sea, and a ship sails along it. The captain blinks, looks around, dozes off, drums his fingers, and hides when he feels like it.
 
 - Drag it anywhere; it remembers its place.
 - Double-click opens Activity Monitor.
 - Right-click quits the program.
 
-*"macOS itself"* in the list is everything that belongs to the system. macOS shows other programs only its total.
+The list has one line per app, helpers included, and every figure is a share of the whole Mac, so the lines add up to
+the processor's total. Activity Monitor counts per core instead: on a Mac with eight cores, its 100% is 12.5% here.
+*"macOS itself"* is everything that belongs to the system. macOS shows other programs only its total.
 
 <br clear="right">
 

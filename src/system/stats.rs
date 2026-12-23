@@ -1,10 +1,11 @@
 //! Processor, memory, network and the busiest programs, straight from the kernel. No helper programs are started.
-//! The figures are counted the way Activity Monitor counts them.
+//! Every processor figure is a share of the whole computer, so the programs in the list add up to the total.
 
 use std::{
     collections::HashMap,
     ffi::CStr,
     mem::{size_of, zeroed},
+    rc::Rc,
     time::Instant,
 };
 
@@ -13,10 +14,11 @@ fn delta(new: u32, old: u32) -> f64 {
     new.wrapping_sub(old) as f64
 }
 
-#[derive(Clone, Debug)]
+/// A program with everything it runs: browsers and the like split themselves into dozens of processes.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Proc {
     pub name: String,
-    /// Percent of one core.
+    /// Share of all cores together, 0..1.
     pub cpu: f64,
     /// Bytes; 0 when macOS does not tell.
     pub mem: f64,
@@ -31,8 +33,8 @@ pub struct Stats {
     /// Bytes (in, out) of each network port.
     net: HashMap<String, (u32, u32)>,
     net_at: Option<Instant>,
-    /// Processor time used by each program.
-    procs: HashMap<i32, u64>,
+    /// Processor time used by each process, and the program it belongs to.
+    procs: HashMap<i32, (u64, Rc<str>)>,
     procs_at: Option<Instant>,
     ns_per_tick: f64,
 }
@@ -147,8 +149,8 @@ impl Stats {
         speed
     }
 
-    /// The busiest of the user's own processes, as Activity Monitor counts them (100 % is one full core), and one line for
-    /// everything else: macOS hides the figures of its own processes from ordinary programs, but not their total.
+    /// The user's busiest programs, and one line for everything else: macOS hides the figures of its own processes from
+    /// ordinary programs, but not their total.
     pub fn busiest(&mut self, count: usize) -> Vec<Proc> {
         let mut pids = vec![0i32; 4096];
         let bytes = unsafe {
@@ -160,9 +162,14 @@ impl Stats {
             )
         };
         pids.truncate(bytes.max(0) as usize / 4);
-        let ns = self.procs_at.replace(Instant::now()).map(|t| t.elapsed().as_nanos() as f64);
+        let cores = unsafe { libc::sysconf(libc::_SC_NPROCESSORS_ONLN) }.max(1) as f64;
+        // processor time there was to use since the last call, in the kernel's own unit
+        let there_was = self
+            .procs_at
+            .replace(Instant::now())
+            .map(|t| t.elapsed().as_nanos() as f64 / self.ns_per_tick * cores);
         let mut now = HashMap::with_capacity(pids.len());
-        let mut top: Vec<(f64, i32)> = vec![];
+        let mut used_by: HashMap<Rc<str>, (f64, Vec<i32>)> = HashMap::new();
         for pid in pids.into_iter().filter(|p| *p > 0) {
             let mut t: libc::proc_taskinfo = unsafe { zeroed() };
             let n = size_of::<libc::proc_taskinfo>() as i32;
@@ -172,25 +179,28 @@ impl Stats {
                 continue;
             }
             let used = t.pti_total_user + t.pti_total_system;
-            if let (Some(ns), Some(old)) = (ns, self.procs.get(&pid)) {
-                top.push((used.saturating_sub(*old) as f64 * self.ns_per_tick / ns * 100.0, pid))
+            // a lower count means that the number has passed to a new process
+            let old = self.procs.get(&pid).filter(|old| old.0 <= used);
+            let name = old.map_or_else(|| program(pid).into(), |old| old.1.clone());
+            let program = used_by.entry(name.clone()).or_default();
+            program.1.push(pid);
+            if let (Some(there_was), Some(old)) = (there_was, old) {
+                program.0 += (used - old.0) as f64 / there_was
             }
-            now.insert(pid, used);
+            now.insert(pid, (used, name));
         }
         self.procs = now;
-        let mine: f64 = top.iter().map(|p| p.0).sum();
-        let all = self
-            .load()
-            .and_then(|now| self.procs_ticks.replace(now).and_then(|old| share(now, old)))
-            .map(|s| s * 100.0 * unsafe { libc::sysconf(libc::_SC_NPROCESSORS_ONLN) } as f64);
-        top.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let mine: f64 = used_by.values().map(|p| p.0).sum();
+        let all = self.load().and_then(|now| self.procs_ticks.replace(now).and_then(|old| share(now, old)));
+        let mut top: Vec<_> = used_by.into_iter().collect();
+        top.sort_by(|a, b| b.1 .0.total_cmp(&a.1 .0));
         top.truncate(count.saturating_sub(1));
         let mut list: Vec<Proc> = top
             .into_iter()
-            .map(|(cpu, pid)| {
-                let mut b = [0u8; 256];
-                let n = unsafe { libc::proc_name(pid, b.as_mut_ptr() as *mut _, 256) }.max(0) as usize;
-                Proc { name: String::from_utf8_lossy(&b[..n]).into_owned(), cpu, mem: footprint(pid) }
+            .map(|(name, (cpu, pids))| Proc {
+                name: name.to_string(),
+                cpu,
+                mem: pids.into_iter().map(footprint).sum(),
             })
             .collect();
         if let Some(all) = all {
@@ -199,6 +209,22 @@ impl Stats {
         }
         list
     }
+}
+
+/// The program a process belongs to: the app whose folder it lies in, or else its own name.
+fn program(pid: i32) -> String {
+    let mut b = [0u8; 4096];
+    let n = unsafe { libc::proc_pidpath(pid, b.as_mut_ptr() as *mut _, b.len() as u32) }.max(0) as usize;
+    if let Some(app) = app_in(&String::from_utf8_lossy(&b[..n])) {
+        return app.into();
+    }
+    let n = unsafe { libc::proc_name(pid, b.as_mut_ptr() as *mut _, 256) }.max(0) as usize;
+    String::from_utf8_lossy(&b[..n]).into_owned()
+}
+
+/// The outermost app in a path: helpers lie in apps of their own, inside the one they work for.
+fn app_in(path: &str) -> Option<&str> {
+    path.split('/').find_map(|folder| folder.strip_suffix(".app"))
 }
 
 /// Memory a process is charged for, the same figure as Activity Monitor's Memory column.
@@ -227,6 +253,14 @@ mod tests {
     }
 
     #[test]
+    fn helpers_belong_to_their_app() {
+        let helper =
+            "/Applications/Google Chrome.app/Contents/Helpers/Google Chrome Helper.app/Contents/MacOS/x";
+        assert_eq!(app_in(helper), Some("Google Chrome"));
+        assert_eq!(app_in("/usr/local/bin/node"), None)
+    }
+
+    #[test]
     fn live_readings_make_sense() {
         let mut s = Stats::new();
         s.cpu();
@@ -241,12 +275,13 @@ mod tests {
         assert!(c > 0.0 && c <= 1.0);
         let m = s.memory() / Stats::physical();
         assert!(m > 0.05 && m < 1.2, "{m}");
-        let me = s
-            .busiest(400)
-            .into_iter()
-            .filter(|p| p.name.starts_with("crew"))
-            .map(|p| p.cpu)
-            .fold(0.0, f64::max);
-        assert!(me > 60.0 && me < 140.0, "own busy loop read as {me}%");
+        // this test keeps one core busy
+        let cores = unsafe { libc::sysconf(libc::_SC_NPROCESSORS_ONLN) } as f64;
+        let list = s.busiest(4000);
+        let me =
+            list.iter().filter(|p| p.name.starts_with("crew")).map(|p| p.cpu).fold(0.0, f64::max) * cores;
+        assert!(me > 0.6 && me < 1.4, "own busy loop read as {me} cores");
+        let sum: f64 = list.iter().map(|p| p.cpu).sum();
+        assert!(sum <= 1.05, "the list adds up to {sum}");
     }
 }

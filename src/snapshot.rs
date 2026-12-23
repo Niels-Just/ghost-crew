@@ -99,7 +99,7 @@ pub fn print_readings() {
     let load = stats.cpu().unwrap_or(0.0) * 100.0;
     println!("processor {load:.1}%, memory {:.2} GB", stats.memory() / 1_073_741_824.0);
     for p in stats.busiest(5) {
-        println!("{:<22} {:>6.1}% {:>7.0} MB", p.name, p.cpu, p.mem / 1_048_576.0)
+        println!("{:<22} {:>6.1}% {:>7.0} MB", p.name, p.cpu * 100.0, p.mem / 1_048_576.0)
     }
 }
 

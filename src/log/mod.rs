@@ -183,7 +183,7 @@ impl ShipsLog {
                     continue;
                 };
                 name.set(&*p.name);
-                cpu.set(format!("{:.0}%", p.cpu));
+                cpu.set(format!("{:.0}%", p.cpu * 100.0));
                 memory.set(if p.mem > 0.0 { bytes(p.mem) } else { "–".into() });
             }
         });
